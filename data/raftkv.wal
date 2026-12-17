@@ -1,0 +1,11 @@
+{"operation":"PUT","key":"name","value":"Ashwani"}
+{"operation":"PUT","key":"language","value":"Go"}
+{"operation":"PUT","key":"mango","value":"30"}
+{"operation":"PUT","key":"apple","value":"10"}
+{"operation":"PUT","key":"banana","value":"20"}
+{"operation":"PUT","key":"mango","value":"30"}
+{"operation":"PUT","key":"apple","value":"10"}
+{"operation":"PUT","key":"banana","value":"20"}
+{"operation":"PUT","key":"mango","value":"30"}
+{"operation":"PUT","key":"apple","value":"10"}
+{"operation":"PUT","key":"banana","value":"20"}

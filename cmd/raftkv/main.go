@@ -10,7 +10,12 @@ import (
 )
 
 func main() {
-	var store storage.Store = storage.NewInMemoryStore()
+	store, err := storage.OpenPersistentStore("data/raftkv.wal")
+	if err != nil {
+		fmt.Println("Failed to open database:", err)
+		return
+	}
+	defer store.Close()
 
 	scanner := bufio.NewScanner(os.Stdin)
 
@@ -24,16 +29,17 @@ func main() {
 			break
 		}
 
-		line := strings.TrimSpace(scanner.Text())
+		input := strings.TrimSpace(scanner.Text())
 
-		if line == "" {
+		if input == "" {
 			continue
 		}
 
-		parts := strings.Fields(line)
+		parts := strings.Fields(input)
 		command := strings.ToUpper(parts[0])
 
 		switch command {
+
 		case "PUT":
 			if len(parts) < 3 {
 				fmt.Println("Usage: PUT <key> <value>")
@@ -45,10 +51,9 @@ func main() {
 
 			if err := store.Put(key, value); err != nil {
 				fmt.Println("ERROR:", err)
-				continue
+			} else {
+				fmt.Println("OK")
 			}
-
-			fmt.Println("OK")
 
 		case "GET":
 			if len(parts) != 2 {
@@ -59,10 +64,9 @@ func main() {
 			value, err := store.Get(parts[1])
 			if err != nil {
 				fmt.Println("ERROR:", err)
-				continue
+			} else {
+				fmt.Println(value)
 			}
-
-			fmt.Println(value)
 
 		case "DELETE":
 			if len(parts) != 2 {
@@ -72,10 +76,9 @@ func main() {
 
 			if err := store.Delete(parts[1]); err != nil {
 				fmt.Println("ERROR:", err)
-				continue
+			} else {
+				fmt.Println("OK")
 			}
-
-			fmt.Println("OK")
 
 		case "HELP":
 			fmt.Println("Available commands:")
