@@ -9,3 +9,8 @@
 {"operation":"PUT","key":"mango","value":"30"}
 {"operation":"PUT","key":"apple","value":"10"}
 {"operation":"PUT","key":"banana","value":"20"}
+{"operation":"PUT","key":"apple","value":"10"}
+{"operation":"PUT","key":"banana","value":"20"}
+{"operation":"PUT","key":"cherry","value":"30"}
+{"operation":"PUT","key":"date","value":"40"}
+{"operation":"DELETE","key":"banana"}

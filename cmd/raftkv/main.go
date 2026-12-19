@@ -80,11 +80,46 @@ func main() {
 				fmt.Println("OK")
 			}
 
+		case "SCAN":
+			if len(parts) != 3 {
+				fmt.Println("Usage: SCAN <startKey|*> <endKey|*>")
+				continue
+			}
+
+			startKey := parts[1]
+			endKey := parts[2]
+
+			// '*' represents an unbounded range.
+			if startKey == "*" {
+				startKey = ""
+			}
+
+			if endKey == "*" {
+				endKey = ""
+			}
+
+			entries, err := store.Scan(startKey, endKey)
+			if err != nil {
+				fmt.Println("ERROR:", err)
+				continue
+			}
+
+			if len(entries) == 0 {
+				fmt.Println("(no entries)")
+				continue
+			}
+
+			for _, entry := range entries {
+				fmt.Printf("%s %s\n", entry.Key, entry.Value)
+			}
+
 		case "HELP":
 			fmt.Println("Available commands:")
 			fmt.Println("PUT <key> <value>")
 			fmt.Println("GET <key>")
 			fmt.Println("DELETE <key>")
+			fmt.Println("SCAN <startKey|*> <endKey|*>")
+			fmt.Println("* represents an unbounded range")
 			fmt.Println("HELP")
 			fmt.Println("EXIT")
 
