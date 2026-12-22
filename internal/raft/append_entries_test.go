@@ -1,6 +1,7 @@
 package raft
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -228,5 +229,89 @@ func TestAppendEntriesDoesNotDuplicateExistingEntries(t *testing.T) {
 
 	if !reflect.DeepEqual(node.log, entries) {
 		t.Fatalf("expected no duplicate entries, got %+v", node.log)
+	}
+}
+
+type retryStateMachine struct {
+	attempts int
+}
+
+func (sm *retryStateMachine) Put(key, value string) error {
+	sm.attempts++
+
+	if sm.attempts == 1 {
+		return fmt.Errorf("temporary apply failure")
+	}
+
+	return nil
+}
+
+func (sm *retryStateMachine) Delete(key string) error {
+	return nil
+}
+
+func TestAppendEntriesRetriesFailedCommittedApply(t *testing.T) {
+	node := NewNode("follower", []string{"leader"})
+
+	sm := &retryStateMachine{}
+	if err := node.SetStateMachine(sm); err != nil {
+		t.Fatalf("SetStateMachine failed: %v", err)
+	}
+
+	command, err := EncodeCommand(Command{
+		Type:  "PUT",
+		Key:   "name",
+		Value: "Ashwani",
+	})
+	if err != nil {
+		t.Fatalf("EncodeCommand failed: %v", err)
+	}
+
+	args := AppendEntriesArgs{
+		Term:         1,
+		LeaderID:     "leader",
+		PrevLogIndex: 0,
+		PrevLogTerm:  0,
+		Entries: []LogEntry{
+			{
+				Index:   1,
+				Term:    1,
+				Command: command,
+			},
+		},
+		LeaderCommit: 1,
+	}
+
+	firstReply := node.AppendEntries(args)
+
+	if !firstReply.Success {
+		t.Fatal("expected successful replication despite apply failure")
+	}
+
+	if node.commitIndex != 1 {
+		t.Fatalf("expected commitIndex 1, got %d", node.commitIndex)
+	}
+
+	if node.lastApplied != 0 {
+		t.Fatalf("expected lastApplied 0 after failure, got %d", node.lastApplied)
+	}
+
+	// Simulate the next heartbeat with the same LeaderCommit.
+	secondReply := node.AppendEntries(args)
+
+	if !secondReply.Success {
+		t.Fatal("expected second AppendEntries to succeed")
+	}
+
+	if sm.attempts != 2 {
+		t.Fatalf("expected 2 apply attempts, got %d", sm.attempts)
+	}
+
+	if node.lastApplied != 1 {
+		t.Fatalf("expected lastApplied 1, got %d", node.lastApplied)
+	}
+
+	if node.lastApplyErr != nil {
+		t.Fatalf("expected no apply error, got %v", node.lastApplyErr)
 	}
 }

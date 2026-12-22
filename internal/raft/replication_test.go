@@ -2,6 +2,7 @@ package raft
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -14,6 +15,27 @@ func newTestStateMachine() *testStateMachine {
 	return &testStateMachine{
 		data: make(map[string]string),
 	}
+}
+
+type failFirstPutStateMachine struct {
+	*testStateMachine
+	putAttempts int
+}
+
+func newFailFirstPutStateMachine() *failFirstPutStateMachine {
+	return &failFirstPutStateMachine{
+		testStateMachine: newTestStateMachine(),
+	}
+}
+
+func (s *failFirstPutStateMachine) Put(key, value string) error {
+	s.putAttempts++
+
+	if s.putAttempts == 1 {
+		return errors.New("simulated state machine failure")
+	}
+
+	return s.testStateMachine.Put(key, value)
 }
 
 func (s *testStateMachine) Put(key, value string) error {
@@ -35,6 +57,20 @@ func testCommand(t *testing.T, command Command) []byte {
 	}
 
 	return data
+}
+
+// Records outgoing AppendEntries requests for testing retry behavior.
+type recordingTransport struct {
+	Transport
+	appendRequests []AppendEntriesArgs
+}
+
+func (r *recordingTransport) AppendEntries(
+	targetID string,
+	args AppendEntriesArgs,
+) (AppendEntriesReply, error) {
+	r.appendRequests = append(r.appendRequests, args)
+	return r.Transport.AppendEntries(targetID, args)
 }
 
 func TestReplicateToPeerUpdatesProgress(t *testing.T) {
@@ -143,6 +179,106 @@ func TestReplicateToPeerRetriesAfterConflict(t *testing.T) {
 
 	if leader.nextIndex["follower"] != 3 {
 		t.Fatalf("expected nextIndex 3, got %d", leader.nextIndex["follower"])
+	}
+}
+
+func TestReplicateToPeerActuallyRetriesAfterRejection(t *testing.T) {
+	baseTransport := NewInMemoryTransport()
+
+	leader := NewNode("leader", []string{"follower"})
+	follower := NewNode("follower", []string{"leader"})
+
+	baseTransport.RegisterNode(leader)
+	baseTransport.RegisterNode(follower)
+
+	recorder := &recordingTransport{
+		Transport: baseTransport,
+	}
+
+	leader.SetTransport(recorder)
+
+	// Follower has a conflicting entry at index 1.
+	follower.mu.Lock()
+	follower.currentTerm = 2
+	follower.log = []LogEntry{
+		{Index: 1, Term: 1, Command: []byte("PUT OLD")},
+	}
+	follower.mu.Unlock()
+
+	leader.mu.Lock()
+	leader.state = Leader
+	leader.currentTerm = 2
+	leader.log = []LogEntry{
+		{Index: 1, Term: 2, Command: []byte("PUT NEW")},
+		{Index: 2, Term: 2, Command: []byte("PUT B")},
+	}
+	leader.nextIndex["follower"] = 2
+	leader.matchIndex["follower"] = 0
+	leader.mu.Unlock()
+
+	leader.replicateToPeer(2, "follower", make(chan struct{}))
+
+	// First request must be rejected, second must retry.
+	if len(recorder.appendRequests) != 2 {
+		t.Fatalf(
+			"expected exactly 2 AppendEntries requests, got %d",
+			len(recorder.appendRequests),
+		)
+	}
+
+	first := recorder.appendRequests[0]
+	second := recorder.appendRequests[1]
+
+	if first.PrevLogIndex != 1 || first.PrevLogTerm != 2 {
+		t.Fatalf(
+			"unexpected first request: prevIndex=%d prevTerm=%d",
+			first.PrevLogIndex,
+			first.PrevLogTerm,
+		)
+	}
+
+	if second.PrevLogIndex != 0 {
+		t.Fatalf(
+			"expected retry from index 0, got %d",
+			second.PrevLogIndex,
+		)
+	}
+
+	if len(second.Entries) != 2 {
+		t.Fatalf(
+			"expected 2 entries in retry, got %d",
+			len(second.Entries),
+		)
+	}
+
+	follower.mu.Lock()
+	gotLog := append([]LogEntry(nil), follower.log...)
+	follower.mu.Unlock()
+
+	expectedLog := []LogEntry{
+		{Index: 1, Term: 2, Command: []byte("PUT NEW")},
+		{Index: 2, Term: 2, Command: []byte("PUT B")},
+	}
+
+	if !reflect.DeepEqual(gotLog, expectedLog) {
+		t.Fatalf("expected follower log %+v, got %+v", expectedLog, gotLog)
+	}
+
+	leader.mu.Lock()
+	defer leader.mu.Unlock()
+
+	if leader.matchIndex["follower"] != 2 {
+		t.Fatalf(
+			"expected matchIndex 2, got %d",
+			leader.matchIndex["follower"],
+		)
+	}
+
+	if leader.nextIndex["follower"] != 3 {
+		t.Fatalf(
+			"expected nextIndex 3, got %d",
+			leader.nextIndex["follower"],
+		)
 	}
 }
 
@@ -371,5 +507,172 @@ func TestFollowerAppliesEntriesAfterLeaderCommit(t *testing.T) {
 
 	if sm.data["language"] != "Go" {
 		t.Fatalf("expected language Go, got %q", sm.data["language"])
+	}
+}
+
+func TestReplicateToPeerDoesNotAdvanceProgressOnTransportFailure(t *testing.T) {
+	transport := NewInMemoryTransport()
+
+	leader := NewNode("leader", []string{"follower"})
+	follower := NewNode("follower", []string{"leader"})
+
+	transport.RegisterNode(leader)
+	transport.RegisterNode(follower)
+
+	leader.SetTransport(transport)
+
+	leader.mu.Lock()
+	leader.state = Leader
+	leader.currentTerm = 2
+	leader.log = []LogEntry{
+		{Index: 1, Term: 2, Command: []byte("PUT A")},
+		{Index: 2, Term: 2, Command: []byte("PUT B")},
+	}
+	leader.nextIndex["follower"] = 1
+	leader.matchIndex["follower"] = 0
+	leader.mu.Unlock()
+
+	// Drop all messages addressed to follower.
+	transport.DropMessages("follower", true)
+
+	leader.replicateToPeer(2, "follower", make(chan struct{}))
+
+	leader.mu.Lock()
+	defer leader.mu.Unlock()
+
+	if leader.matchIndex["follower"] != 0 {
+		t.Fatalf(
+			"matchIndex advanced despite transport failure: got %d",
+			leader.matchIndex["follower"],
+		)
+	}
+
+	if leader.nextIndex["follower"] != 1 {
+		t.Fatalf(
+			"nextIndex changed despite transport failure: got %d",
+			leader.nextIndex["follower"],
+		)
+	}
+}
+
+func TestReplicateToPeerRecoversAfterTransportRestored(t *testing.T) {
+	transport := NewInMemoryTransport()
+
+	leader := NewNode("leader", []string{"follower"})
+	follower := NewNode("follower", []string{"leader"})
+
+	transport.RegisterNode(leader)
+	transport.RegisterNode(follower)
+
+	leader.SetTransport(transport)
+
+	leader.mu.Lock()
+	leader.state = Leader
+	leader.currentTerm = 2
+	leader.log = []LogEntry{
+		{Index: 1, Term: 2, Command: []byte("PUT A")},
+		{Index: 2, Term: 2, Command: []byte("PUT B")},
+	}
+	leader.nextIndex["follower"] = 1
+	leader.matchIndex["follower"] = 0
+	leader.mu.Unlock()
+
+	stop := make(chan struct{})
+
+	transport.DropMessages("follower", true)
+
+	leader.replicateToPeer(2, "follower", stop)
+
+	leader.mu.Lock()
+	if leader.matchIndex["follower"] != 0 {
+		leader.mu.Unlock()
+		t.Fatal("matchIndex should remain 0 while network is unavailable")
+	}
+	leader.mu.Unlock()
+
+	// Restore network.
+	transport.DropMessages("follower", false)
+
+	// Simulate next heartbeat replication attempt.
+	leader.replicateToPeer(2, "follower", stop)
+
+	leader.mu.Lock()
+	defer leader.mu.Unlock()
+
+	if leader.matchIndex["follower"] != 2 {
+		t.Fatalf("expected matchIndex 2 after recovery, got %d", leader.matchIndex["follower"])
+	}
+
+	if leader.nextIndex["follower"] != 3 {
+		t.Fatalf("expected nextIndex 3 after recovery, got %d", leader.nextIndex["follower"])
+	}
+}
+
+func TestLeaderRetriesFailedCommittedApply(t *testing.T) {
+	transport := NewInMemoryTransport()
+
+	leader := NewNode("leader", []string{"follower"})
+	follower := NewNode("follower", []string{"leader"})
+
+	transport.RegisterNode(leader)
+	transport.RegisterNode(follower)
+	leader.SetTransport(transport)
+
+	sm := newFailFirstPutStateMachine()
+	if err := leader.SetStateMachine(sm); err != nil {
+		t.Fatal(err)
+	}
+
+	leader.mu.Lock()
+	leader.state = Leader
+	leader.currentTerm = 2
+	leader.log = []LogEntry{
+		{
+			Index: 1,
+			Term:  2,
+			Command: testCommand(t, Command{
+				Type:  "PUT",
+				Key:   "name",
+				Value: "Ashwani",
+			}),
+		},
+	}
+	leader.nextIndex["follower"] = 1
+	leader.mu.Unlock()
+
+	stop := make(chan struct{})
+
+	// First replication: commit succeeds, apply fails.
+	leader.replicateToPeer(2, "follower", stop)
+
+	leader.mu.Lock()
+	if leader.commitIndex != 1 {
+		t.Fatalf("expected commitIndex 1, got %d", leader.commitIndex)
+	}
+	if leader.lastApplied != 0 {
+		t.Fatalf("expected lastApplied 0, got %d", leader.lastApplied)
+	}
+	leader.mu.Unlock()
+
+	// Second replication: same committed entry should be applied again.
+	leader.replicateToPeer(2, "follower", stop)
+
+	leader.mu.Lock()
+	defer leader.mu.Unlock()
+
+	if sm.putAttempts != 2 {
+		t.Fatalf("expected 2 Put attempts, got %d", sm.putAttempts)
+	}
+
+	if leader.lastApplied != 1 {
+		t.Fatalf("expected lastApplied 1, got %d", leader.lastApplied)
+	}
+
+	if sm.data["name"] != "Ashwani" {
+		t.Fatalf("expected name Ashwani, got %q", sm.data["name"])
+	}
+
+	if leader.lastApplyErr != nil {
+		t.Fatalf("expected no apply error after retry, got %v", leader.lastApplyErr)
 	}
 }

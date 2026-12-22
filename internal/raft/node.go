@@ -221,6 +221,15 @@ func (n *Node) LastApplyError() error {
 // the leader's current term can directly advance commitIndex by majority.
 // Committing that entry also commits all preceding entries.
 // Caller must hold n.mu.
+// advanceCommitIndexLocked applies the Raft Figure 8 rule: only an entry from
+// the leader's current term can directly advance commitIndex by majority.
+// Committing that entry also commits all preceding entries.
+// Caller must hold n.mu.
+
+// advanceCommitIndexLocked applies the Raft Figure 8 rule: only an entry from
+// the leader's current term can directly advance commitIndex by majority.
+// Committing that entry also commits all preceding entries.
+// Caller must hold n.mu.
 func (n *Node) advanceCommitIndexLocked() error {
 	lastIndex := n.lastLogIndexLocked()
 	majority := (len(n.peers)+1)/2 + 1
@@ -231,7 +240,7 @@ func (n *Node) advanceCommitIndexLocked() error {
 			continue
 		}
 
-		replicated := 1 // The leader stores its own log entry.
+		replicated := 1
 		for _, peerID := range n.peers {
 			if n.matchIndex[peerID] >= index {
 				replicated++
@@ -240,11 +249,13 @@ func (n *Node) advanceCommitIndexLocked() error {
 
 		if replicated >= majority {
 			n.commitIndex = index
-			return n.applyCommittedEntriesLocked()
+			break
 		}
 	}
 
-	return nil
+	// Always retry applying committed entries, even if commitIndex
+	// did not advance during this replication attempt.
+	return n.applyCommittedEntriesLocked()
 }
 
 func RandomElectionTimeout() time.Duration {
@@ -766,12 +777,10 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		expectedIndex++
 	}
 
-	// Backup persistent term and vote.
 	oldTerm := n.currentTerm
 	oldVotedFor := n.votedFor
 
-	// A higher term must be persisted even if the log consistency
-	// check below fails.
+	// Persist a higher term even if log consistency later fails.
 	if args.Term > n.currentTerm {
 		n.currentTerm = args.Term
 		n.votedFor = ""
@@ -804,7 +813,7 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		}
 	}
 
-	// Check that incoming entries do not overwrite committed entries.
+	// Never overwrite committed entries.
 	for _, entry := range args.Entries {
 		position := n.findLogEntry(entry.Index)
 
@@ -816,7 +825,7 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		}
 	}
 
-	// Backup the current log before applying changes.
+	// Backup current log.
 	oldLogCopy := make([]LogEntry, len(n.log))
 
 	for i, entry := range n.log {
@@ -841,7 +850,7 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 			continue
 		}
 
-		// Replace the conflicting uncommitted suffix.
+		// Replace conflicting uncommitted suffix.
 		n.log = n.log[:position]
 
 		for _, remaining := range args.Entries[i:] {
@@ -852,7 +861,7 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		break
 	}
 
-	// Detect whether the log changed.
+	// Detect log changes.
 	logChanged := len(n.log) != len(oldLogCopy)
 
 	if !logChanged {
@@ -865,7 +874,7 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		}
 	}
 
-	// Persist modified log before acknowledging success.
+	// Persist log before acknowledging replication.
 	if logChanged {
 		if err := n.persistLocked(); err != nil {
 			n.log = oldLogCopy
@@ -874,7 +883,7 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		}
 	}
 
-	// Advance commit index and apply committed entries.
+	// Advance commit index when necessary.
 	if args.LeaderCommit > n.commitIndex {
 		lastIndex := n.lastLogIndexLocked()
 
@@ -883,12 +892,11 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		} else {
 			n.commitIndex = lastIndex
 		}
-
-		if err := n.applyCommittedEntriesLocked(); err != nil {
-			reply.Term = n.currentTerm
-			return reply
-		}
 	}
+
+	// Always retry pending committed entries.
+	// Application failure does not mean log replication failed.
+	_ = n.applyCommittedEntriesLocked()
 
 	reply.Term = n.currentTerm
 	reply.Success = true
