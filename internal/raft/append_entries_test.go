@@ -1,6 +1,9 @@
 package raft
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestAppendEntriesRejectsOlderTerm(t *testing.T) {
 	node := NewNode("node-1", []string{"node-2"})
@@ -103,5 +106,127 @@ func TestAppendEntriesHigherTermUpdatesTermAndResetsTimer(t *testing.T) {
 
 	if node.GetState() != Follower {
 		t.Fatal("expected node to become Follower")
+	}
+}
+
+func TestAppendEntriesReplicatesLogEntries(t *testing.T) {
+	node := NewNode("node-1", []string{"node-2"})
+
+	entries := []LogEntry{
+		{Index: 1, Term: 1, Command: []byte("PUT name Ashwani")},
+		{Index: 2, Term: 1, Command: []byte("PUT language Go")},
+	}
+
+	reply := node.AppendEntries(AppendEntriesArgs{
+		Term:     1,
+		LeaderID: "node-2",
+		Entries:  entries,
+	})
+
+	if !reply.Success {
+		t.Fatal("expected log entries to be accepted")
+	}
+
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if !reflect.DeepEqual(node.log, entries) {
+		t.Fatalf("expected log %+v, got %+v", entries, node.log)
+	}
+}
+
+func TestAppendEntriesRejectsPreviousLogMismatch(t *testing.T) {
+	node := NewNode("node-1", []string{"node-2"})
+
+	node.mu.Lock()
+	node.log = []LogEntry{
+		{Index: 1, Term: 1, Command: []byte("PUT A")},
+	}
+	node.mu.Unlock()
+
+	reply := node.AppendEntries(AppendEntriesArgs{
+		Term:         2,
+		LeaderID:     "node-2",
+		PrevLogIndex: 1,
+		PrevLogTerm:  2,
+		Entries: []LogEntry{
+			{Index: 2, Term: 2, Command: []byte("PUT B")},
+		},
+	})
+
+	if reply.Success {
+		t.Fatal("expected previous log mismatch to be rejected")
+	}
+}
+
+func TestAppendEntriesReplacesConflictingSuffix(t *testing.T) {
+	node := NewNode("node-1", []string{"node-2"})
+
+	node.mu.Lock()
+	node.log = []LogEntry{
+		{Index: 1, Term: 1, Command: []byte("PUT A")},
+		{Index: 2, Term: 1, Command: []byte("PUT OLD")},
+		{Index: 3, Term: 1, Command: []byte("PUT OLD2")},
+	}
+	node.mu.Unlock()
+
+	newEntries := []LogEntry{
+		{Index: 2, Term: 2, Command: []byte("PUT B")},
+		{Index: 3, Term: 2, Command: []byte("PUT C")},
+	}
+
+	reply := node.AppendEntries(AppendEntriesArgs{
+		Term:         2,
+		LeaderID:     "node-2",
+		PrevLogIndex: 1,
+		PrevLogTerm:  1,
+		Entries:      newEntries,
+	})
+
+	if !reply.Success {
+		t.Fatal("expected conflicting suffix to be replaced")
+	}
+
+	expected := []LogEntry{
+		{Index: 1, Term: 1, Command: []byte("PUT A")},
+		{Index: 2, Term: 2, Command: []byte("PUT B")},
+		{Index: 3, Term: 2, Command: []byte("PUT C")},
+	}
+
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if !reflect.DeepEqual(node.log, expected) {
+		t.Fatalf("expected log %+v, got %+v", expected, node.log)
+	}
+}
+
+func TestAppendEntriesDoesNotDuplicateExistingEntries(t *testing.T) {
+	node := NewNode("node-1", []string{"node-2"})
+
+	entries := []LogEntry{
+		{Index: 1, Term: 1, Command: []byte("PUT A")},
+		{Index: 2, Term: 1, Command: []byte("PUT B")},
+	}
+
+	node.mu.Lock()
+	node.log = append(node.log, entries...)
+	node.mu.Unlock()
+
+	reply := node.AppendEntries(AppendEntriesArgs{
+		Term:     1,
+		LeaderID: "node-2",
+		Entries:  entries,
+	})
+
+	if !reply.Success {
+		t.Fatal("expected duplicate entries to be accepted")
+	}
+
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if !reflect.DeepEqual(node.log, entries) {
+		t.Fatalf("expected no duplicate entries, got %+v", node.log)
 	}
 }

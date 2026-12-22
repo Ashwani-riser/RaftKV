@@ -141,3 +141,97 @@ func TestConcurrentRunElection(t *testing.T) {
 		)
 	}
 }
+
+// Candidate with an older last log term should be rejected.
+func TestRequestVoteRejectsOlderLogTerm(t *testing.T) {
+	node := NewNode("node-1", []string{"node-2"})
+
+	node.mu.Lock()
+	node.currentTerm = 2
+	node.log = []LogEntry{
+		{Index: 1, Term: 2, Command: []byte("PUT A")},
+	}
+	node.mu.Unlock()
+
+	reply := node.RequestVote(RequestVoteArgs{
+		Term:         2,
+		CandidateID:  "node-2",
+		LastLogIndex: 10,
+		LastLogTerm:  1,
+	})
+
+	if reply.VoteGranted {
+		t.Fatal("expected vote to be rejected for older log term")
+	}
+}
+
+// Candidate with a newer last log term should be accepted.
+func TestRequestVoteAcceptsNewerLogTerm(t *testing.T) {
+	node := NewNode("node-1", []string{"node-2"})
+
+	node.mu.Lock()
+	node.currentTerm = 2
+	node.log = []LogEntry{
+		{Index: 1, Term: 1, Command: []byte("PUT A")},
+	}
+	node.mu.Unlock()
+
+	reply := node.RequestVote(RequestVoteArgs{
+		Term:         2,
+		CandidateID:  "node-2",
+		LastLogIndex: 1,
+		LastLogTerm:  2,
+	})
+
+	if !reply.VoteGranted {
+		t.Fatal("expected vote to be granted for newer log term")
+	}
+}
+
+// If terms are equal, candidate with greater index should be accepted.
+func TestRequestVoteAcceptsGreaterLogIndex(t *testing.T) {
+	node := NewNode("node-1", []string{"node-2"})
+
+	node.mu.Lock()
+	node.currentTerm = 2
+	node.log = []LogEntry{
+		{Index: 1, Term: 2, Command: []byte("PUT A")},
+		{Index: 2, Term: 2, Command: []byte("PUT B")},
+	}
+	node.mu.Unlock()
+
+	reply := node.RequestVote(RequestVoteArgs{
+		Term:         2,
+		CandidateID:  "node-2",
+		LastLogIndex: 3,
+		LastLogTerm:  2,
+	})
+
+	if !reply.VoteGranted {
+		t.Fatal("expected vote to be granted for greater log index")
+	}
+}
+
+// If terms are equal, candidate with smaller index should be rejected.
+func TestRequestVoteRejectsSmallerLogIndex(t *testing.T) {
+	node := NewNode("node-1", []string{"node-2"})
+
+	node.mu.Lock()
+	node.currentTerm = 2
+	node.log = []LogEntry{
+		{Index: 1, Term: 2, Command: []byte("PUT A")},
+		{Index: 2, Term: 2, Command: []byte("PUT B")},
+	}
+	node.mu.Unlock()
+
+	reply := node.RequestVote(RequestVoteArgs{
+		Term:         2,
+		CandidateID:  "node-2",
+		LastLogIndex: 1,
+		LastLogTerm:  2,
+	})
+
+	if reply.VoteGranted {
+		t.Fatal("expected vote to be rejected for smaller log index")
+	}
+}
