@@ -173,3 +173,77 @@ func TestRecordVoteStepsDownOnHigherTerm(t *testing.T) {
 		t.Fatal("expected Follower after receiving higher term")
 	}
 }
+func TestGetLeaderIDAfterElection(t *testing.T) {
+	node := NewNode("N1", nil)
+
+	if !node.RunElection() {
+		t.Fatal("expected single-node election to succeed")
+	}
+
+	if got := node.GetLeaderID(); got != "N1" {
+		t.Fatalf("expected leader ID N1, got %q", got)
+	}
+}
+
+func TestStartElectionClearsOldLeaderHint(t *testing.T) {
+	node := NewNode("N1", []string{"N2"})
+	node.leaderID = "N2"
+
+	node.StartElection()
+
+	if got := node.GetLeaderID(); got != "" {
+		t.Fatalf("expected empty leader ID, got %q", got)
+	}
+}
+
+func TestAppendEntriesUpdatesLeaderID(t *testing.T) {
+	node := NewNode("N1", nil)
+
+	reply := node.AppendEntries(AppendEntriesArgs{
+		Term:         1,
+		LeaderID:     "N2",
+		PrevLogIndex: 0,
+		PrevLogTerm:  0,
+	})
+
+	if !reply.Success {
+		t.Fatal("expected AppendEntries to succeed")
+	}
+
+	if got := node.GetLeaderID(); got != "N2" {
+		t.Fatalf("expected leader ID N2, got %q", got)
+	}
+}
+
+func TestRequestVoteHigherTermClearsLeaderHint(t *testing.T) {
+	node := NewNode("N1", nil)
+	node.leaderID = "N2"
+	node.currentTerm = 1
+
+	reply := node.RequestVote(RequestVoteArgs{
+		Term:        2,
+		CandidateID: "N3",
+	})
+
+	if !reply.VoteGranted {
+		t.Fatal("expected vote to be granted")
+	}
+
+	if got := node.GetLeaderID(); got != "" {
+		t.Fatalf("expected empty leader ID, got %q", got)
+	}
+}
+
+func TestRecordVoteHigherTermClearsLeaderHint(t *testing.T) {
+	node := NewNode("N1", []string{"N2"})
+	node.leaderID = "N3"
+	node.currentTerm = 1
+
+	if node.RecordVote(2, "N2") {
+		t.Fatal("should not become leader after receiving higher term")
+	}
+
+	if got := node.GetLeaderID(); got != "" {
+		t.Fatalf("expected empty leader ID, got %q", got)
+	}
+}

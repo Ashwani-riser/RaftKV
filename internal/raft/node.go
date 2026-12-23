@@ -99,8 +99,9 @@ type Node struct {
 	mu         sync.Mutex
 	electionMu sync.Mutex
 
-	id    string
-	state State
+	id       string
+	state    State
+	leaderID string // Best-known leader for the current term; empty when unknown.
 
 	currentTerm uint64
 	votedFor    string
@@ -112,6 +113,7 @@ type Node struct {
 	lastApplied  uint64
 	stateMachine StateMachine
 	lastApplyErr error
+	applyNotify  chan struct{}
 
 	// Leader replication progress.
 	nextIndex  map[string]uint64
@@ -145,6 +147,9 @@ func NewNode(id string, peers []string) *Node {
 		matchIndex:    make(map[string]uint64),
 		votesReceived: make(map[string]bool),
 		peers:         peers,
+
+		// Initialize apply notification channel.
+		applyNotify: make(chan struct{}, 1),
 	}
 }
 
@@ -204,6 +209,12 @@ func (n *Node) applyCommittedEntriesLocked() error {
 		}
 
 		n.lastApplied = nextIndex
+
+		// Notify subscribers that a committed entry has been applied.
+		select {
+		case n.applyNotify <- struct{}{}:
+		default:
+		}
 	}
 
 	n.lastApplyErr = nil
@@ -415,6 +426,7 @@ func (n *Node) lastLogIndexLocked() uint64 {
 // Caller must hold n.mu.
 func (n *Node) becomeLeaderLocked() {
 	n.state = Leader
+	n.leaderID = n.id
 
 	lastIndex := n.lastLogIndexLocked()
 
@@ -606,6 +618,7 @@ func (n *Node) StartElection() uint64 {
 	oldTerm := n.currentTerm
 	oldVotedFor := n.votedFor
 	oldState := n.state
+	oldLeaderID := n.leaderID
 	oldVotesReceived := make(map[string]bool, len(n.votesReceived))
 
 	for voterID, voted := range n.votesReceived {
@@ -613,6 +626,7 @@ func (n *Node) StartElection() uint64 {
 	}
 
 	n.state = Candidate
+	n.leaderID = ""
 	n.currentTerm++
 
 	n.votedFor = n.id
@@ -624,6 +638,7 @@ func (n *Node) StartElection() uint64 {
 		n.currentTerm = oldTerm
 		n.votedFor = oldVotedFor
 		n.state = oldState
+		n.leaderID = oldLeaderID
 		n.votesReceived = oldVotesReceived
 
 		return n.currentTerm
@@ -647,6 +662,7 @@ func (n *Node) RunElection() bool {
 	oldTerm := n.currentTerm
 	oldVotedFor := n.votedFor
 	oldState := n.state
+	oldLeaderID := n.leaderID
 	oldVotesReceived := make(map[string]bool, len(n.votesReceived))
 
 	for voterID, voted := range n.votesReceived {
@@ -654,6 +670,7 @@ func (n *Node) RunElection() bool {
 	}
 
 	n.state = Candidate
+	n.leaderID = ""
 	n.currentTerm++
 	term := n.currentTerm
 
@@ -667,6 +684,7 @@ func (n *Node) RunElection() bool {
 		n.currentTerm = oldTerm
 		n.votedFor = oldVotedFor
 		n.state = oldState
+		n.leaderID = oldLeaderID
 		n.votesReceived = oldVotesReceived
 
 		n.mu.Unlock()
@@ -794,6 +812,7 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	}
 
 	n.state = Follower
+	n.leaderID = args.LeaderID
 	n.stopHeartbeatLocked()
 	n.enableElectionTimerLocked()
 
@@ -926,6 +945,7 @@ func (n *Node) RequestVote(args RequestVoteArgs) RequestVoteReply {
 		oldTerm := n.currentTerm
 		oldVotedFor := n.votedFor
 		oldState := n.state
+		oldLeaderID := n.leaderID
 		oldVotesReceived := make(map[string]bool, len(n.votesReceived))
 
 		for voterID, voted := range n.votesReceived {
@@ -941,6 +961,7 @@ func (n *Node) RequestVote(args RequestVoteArgs) RequestVoteReply {
 			n.currentTerm = oldTerm
 			n.votedFor = oldVotedFor
 			n.state = oldState
+			n.leaderID = oldLeaderID
 			n.votesReceived = oldVotesReceived
 
 			reply.Term = n.currentTerm
@@ -948,6 +969,7 @@ func (n *Node) RequestVote(args RequestVoteArgs) RequestVoteReply {
 		}
 
 		n.stopHeartbeatLocked()
+		n.leaderID = ""
 	}
 
 	// Compare candidate's log with our own log.
@@ -1004,6 +1026,7 @@ func (n *Node) RecordVote(term uint64, voterID string) bool {
 		oldTerm := n.currentTerm
 		oldVote := n.votedFor
 		oldState := n.state
+		oldLeaderID := n.leaderID
 
 		oldVotesReceived := make(map[string]bool, len(n.votesReceived))
 		for id, voted := range n.votesReceived {
@@ -1022,6 +1045,7 @@ func (n *Node) RecordVote(term uint64, voterID string) bool {
 			n.currentTerm = oldTerm
 			n.votedFor = oldVote
 			n.state = oldState
+			n.leaderID = oldLeaderID
 			n.votesReceived = oldVotesReceived
 
 			// Restore the appropriate background activity.
@@ -1035,6 +1059,7 @@ func (n *Node) RecordVote(term uint64, voterID string) bool {
 		}
 
 		// Higher term successfully persisted.
+		n.leaderID = ""
 		n.stopHeartbeatLocked()
 		n.enableElectionTimerLocked()
 		return false
@@ -1079,4 +1104,13 @@ func (n *Node) GetState() State {
 	defer n.mu.Unlock()
 
 	return n.state
+}
+
+// GetLeaderID returns the best-known leader ID for the current term.
+// It returns an empty string when this node does not know the leader.
+func (n *Node) GetLeaderID() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.leaderID
 }
