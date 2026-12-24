@@ -256,17 +256,27 @@ func TestProposeAndWaitGet(t *testing.T) {
 		t.Fatal("expected a valid log index")
 	}
 }
-func TestKVServerGet(t *testing.T) {
-	server, store := newTestLeaderKVServer(t)
 
-	if err := store.Put("name", "Ashwani"); err != nil {
-		t.Fatal(err)
-	}
+func TestKVServerGet(t *testing.T) {
+	server, _ := newTestLeaderKVServer(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	value, err := server.Get(ctx, "name", "client1", 1)
+	// Commit a write through Raft before performing a linearizable read.
+	command := Command{
+		Op:       OpPut,
+		Key:      "name",
+		Value:    "Ashwani",
+		ClientID: "client1",
+		Seq:      1,
+	}
+
+	if _, err := server.ProposeAndWait(ctx, command); err != nil {
+		t.Fatalf("ProposeAndWait PUT failed: %v", err)
+	}
+
+	value, err := server.Get(ctx, "name", "client1", 2)
 	if err != nil {
 		t.Fatalf("KVServer.Get failed: %v", err)
 	}
@@ -282,7 +292,20 @@ func TestKVServerGetMissingKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	_, err := server.Get(ctx, "missing", "client1", 1)
+	// Commit a current-term entry so ReadIndex can safely serve the read.
+	command := Command{
+		Op:       OpPut,
+		Key:      "existing",
+		Value:    "value",
+		ClientID: "client1",
+		Seq:      1,
+	}
+
+	if _, err := server.ProposeAndWait(ctx, command); err != nil {
+		t.Fatalf("ProposeAndWait PUT failed: %v", err)
+	}
+
+	_, err := server.Get(ctx, "missing", "client1", 2)
 
 	if !errors.Is(err, storage.ErrKeyNotFound) {
 		t.Fatalf("expected ErrKeyNotFound, got %v", err)

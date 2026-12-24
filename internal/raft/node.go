@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand"
 	"strings"
 	"sync"
@@ -19,9 +20,9 @@ const (
 )
 
 const (
-	minElectionTimeout = 150 * time.Millisecond
-	maxElectionTimeout = 300 * time.Millisecond
-	heartbeatInterval  = 50 * time.Millisecond
+	minElectionTimeout = 800 * time.Millisecond
+	maxElectionTimeout = 1200 * time.Millisecond
+	heartbeatInterval  = 100 * time.Millisecond
 )
 
 var ErrTransportUnavailable = errors.New("raft transport unavailable")
@@ -447,6 +448,7 @@ func (n *Node) lastLogIndexLocked() uint64 {
 // Caller must hold n.mu.
 func (n *Node) becomeLeaderLocked() {
 	n.state = Leader
+	log.Printf("[RAFT] Node %s became LEADER (term=%d)", n.id, n.currentTerm)
 	n.leaderID = n.id
 
 	lastIndex := n.lastLogIndexLocked()
@@ -691,6 +693,7 @@ func (n *Node) RunElection() bool {
 	}
 
 	n.state = Candidate
+	log.Printf("[RAFT] Node %s became CANDIDATE (term=%d)", n.id, n.currentTerm+1)
 	n.leaderID = ""
 	n.currentTerm++
 	term := n.currentTerm
@@ -830,6 +833,15 @@ func (n *Node) AppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 			reply.Term = n.currentTerm
 			return reply
 		}
+	}
+	if n.state != Follower {
+		log.Printf("[RAFT] Node %s became FOLLOWER (leader=%s, term=%d)",
+			n.id, args.LeaderID, args.Term)
+	}
+
+	if n.state != Follower || n.leaderID != args.LeaderID {
+		log.Printf("[RAFT] Node %s recognized LEADER %s (term=%d)",
+			n.id, args.LeaderID, args.Term)
 	}
 
 	n.state = Follower

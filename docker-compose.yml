@@ -1,0 +1,70 @@
+
+services:
+  node1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: raftkv-node1
+    environment:
+      RAFT_MODE: node
+      RAFT_NODE_ID: node-1
+      RAFT_LISTEN_ADDR: ":7001"
+      RAFT_DATA_DIR: /data
+      RAFT_PEERS: node-2,node-3
+      RAFT_PEER_ADDRESSES: node-2=node2:7002,node-3=node3:7003
+    ports:
+      - "7001:7001"
+    volumes:
+      - node1-data:/data
+    networks:
+      - raftkv-network
+    restart: unless-stopped
+
+  node2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: raftkv-node2
+    environment:
+      RAFT_MODE: node
+      RAFT_NODE_ID: node-2
+      RAFT_LISTEN_ADDR: ":7002"
+      RAFT_DATA_DIR: /data
+      RAFT_PEERS: node-1,node-3
+      RAFT_PEER_ADDRESSES: node-1=node1:7001,node-3=node3:7003
+    ports:
+      - "7002:7002"
+    volumes:
+      - node2-data:/data
+    networks:
+      - raftkv-network
+    restart: unless-stopped
+
+  node3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: raftkv-node3
+    environment:
+      RAFT_MODE: node
+      RAFT_NODE_ID: node-3
+      RAFT_LISTEN_ADDR: ":7003"
+      RAFT_DATA_DIR: /data
+      RAFT_PEERS: node-1,node-2
+      RAFT_PEER_ADDRESSES: node-1=node1:7001,node-2=node2:7002
+    ports:
+      - "7003:7003"
+    volumes:
+      - node3-data:/data
+    networks:
+      - raftkv-network
+    restart: unless-stopped
+
+networks:
+  raftkv-network:
+    driver: bridge
+
+volumes:
+  node1-data:
+  node2-data:
+  node3-data:

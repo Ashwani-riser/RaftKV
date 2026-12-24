@@ -11,7 +11,7 @@ func TestElectionTimerTriggersElection(t *testing.T) {
 	node.StartElectionTimer()
 	defer node.StopElectionTimer()
 
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(1400 * time.Millisecond)
 
 	if node.GetState() != Candidate {
 		t.Fatal("expected node to become Candidate after timeout")
@@ -24,7 +24,7 @@ func TestStopElectionTimerPreventsElection(t *testing.T) {
 	node.StartElectionTimer()
 	node.StopElectionTimer()
 
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(1400 * time.Millisecond)
 
 	if node.GetState() != Follower {
 		t.Fatal("expected node to remain Follower after timer stop")
@@ -41,7 +41,7 @@ func TestLeaderDoesNotStartElectionTimer(t *testing.T) {
 	node.StartElectionTimer()
 	defer node.StopElectionTimer()
 
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(1400 * time.Millisecond)
 
 	if node.GetState() != Leader {
 		t.Fatal("expected node to remain Leader")
@@ -60,7 +60,6 @@ func TestHigherTermResponseResetsElectionTimer(t *testing.T) {
 	oldGeneration := node.electionTimerGeneration
 	node.mu.Unlock()
 
-	// Simulate receiving a response from a peer with a higher term.
 	node.RecordVote(2, "node-2")
 
 	node.mu.Lock()
