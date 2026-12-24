@@ -3,6 +3,7 @@ package kv
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,8 +230,12 @@ func TestProposeAndWaitDelete(t *testing.T) {
 }
 
 // GET is not supported by the current state machine.
-func TestProposeAndWaitRejectsGet(t *testing.T) {
-	server, _ := newTestLeaderKVServer(t)
+func TestProposeAndWaitGet(t *testing.T) {
+	server, store := newTestLeaderKVServer(t)
+
+	if err := store.Put("name", "Ashwani"); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -242,10 +247,68 @@ func TestProposeAndWaitRejectsGet(t *testing.T) {
 		Seq:      1,
 	}
 
-	_, err := server.ProposeAndWait(ctx, command)
+	index, err := server.ProposeAndWait(ctx, command)
+	if err != nil {
+		t.Fatalf("ProposeAndWait GET failed: %v", err)
+	}
 
-	if err != ErrUnsupportedRead {
-		t.Fatalf("expected ErrUnsupportedRead, got %v", err)
+	if index == 0 {
+		t.Fatal("expected a valid log index")
+	}
+}
+func TestKVServerGet(t *testing.T) {
+	server, store := newTestLeaderKVServer(t)
+
+	if err := store.Put("name", "Ashwani"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	value, err := server.Get(ctx, "name", "client1", 1)
+	if err != nil {
+		t.Fatalf("KVServer.Get failed: %v", err)
+	}
+
+	if value != "Ashwani" {
+		t.Fatalf("expected Ashwani, got %s", value)
+	}
+}
+
+func TestKVServerGetMissingKey(t *testing.T) {
+	server, _ := newTestLeaderKVServer(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	_, err := server.Get(ctx, "missing", "client1", 1)
+
+	if !errors.Is(err, storage.ErrKeyNotFound) {
+		t.Fatalf("expected ErrKeyNotFound, got %v", err)
+	}
+}
+
+func TestGETDoesNotModifyDeduplicationState(t *testing.T) {
+	server, _ := newTestLeaderKVServer(t)
+
+	command := raft.Command{
+		Type:     "GET",
+		Key:      "name",
+		ClientID: "client1",
+		Seq:      1,
+	}
+
+	if err := server.ApplyCommand(command); err != nil {
+		t.Fatalf("GET ApplyCommand failed: %v", err)
+	}
+
+	server.dedupMu.Lock()
+	_, exists := server.clients["client1"]
+	server.dedupMu.Unlock()
+
+	if exists {
+		t.Fatal("GET should not modify write deduplication state")
 	}
 }
 
@@ -473,5 +536,215 @@ func TestProposeAndWaitReturnsNotLeaderWithLeaderHint(t *testing.T) {
 
 	if !errors.Is(err, raft.ErrNotLeader) {
 		t.Fatalf("expected error to wrap raft.ErrNotLeader, got %v", err)
+	}
+}
+
+func TestApplyCommandDuplicatePUT(t *testing.T) {
+	server, store := newTestLeaderKVServer(t)
+
+	command := raft.Command{
+		Type:     "PUT",
+		Key:      "name",
+		Value:    "Ashwani",
+		ClientID: "client1",
+		Seq:      1,
+	}
+
+	if err := server.ApplyCommand(command); err != nil {
+		t.Fatalf("first ApplyCommand failed: %v", err)
+	}
+
+	// Retry the exact same command.
+	if err := server.ApplyCommand(command); err != nil {
+		t.Fatalf("duplicate ApplyCommand failed: %v", err)
+	}
+
+	value, err := store.Get("name")
+	if err != nil {
+		t.Fatalf("store.Get failed: %v", err)
+	}
+
+	if value != "Ashwani" {
+		t.Fatalf("expected Ashwani, got %s", value)
+	}
+
+	server.dedupMu.Lock()
+	state := server.clients["client1"]
+	server.dedupMu.Unlock()
+
+	if state.lastSeq != 1 {
+		t.Fatalf("expected lastSeq 1, got %d", state.lastSeq)
+	}
+}
+
+func TestApplyCommandDuplicateDELETE(t *testing.T) {
+	server, store := newTestLeaderKVServer(t)
+
+	if err := store.Put("name", "Ashwani"); err != nil {
+		t.Fatal(err)
+	}
+
+	command := raft.Command{
+		Type:     "DELETE",
+		Key:      "name",
+		ClientID: "client1",
+		Seq:      1,
+	}
+
+	if err := server.ApplyCommand(command); err != nil {
+		t.Fatalf("first DELETE failed: %v", err)
+	}
+
+	if err := server.ApplyCommand(command); err != nil {
+		t.Fatalf("duplicate DELETE failed: %v", err)
+	}
+
+	_, err := store.Get("name")
+	if err == nil {
+		t.Fatal("expected key to be deleted")
+	}
+}
+
+func TestApplyCommandRejectsSequenceConflict(t *testing.T) {
+	server, store := newTestLeaderKVServer(t)
+
+	first := raft.Command{
+		Type:     "PUT",
+		Key:      "name",
+		Value:    "Ashwani",
+		ClientID: "client1",
+		Seq:      1,
+	}
+
+	if err := server.ApplyCommand(first); err != nil {
+		t.Fatal(err)
+	}
+
+	conflict := first
+	conflict.Value = "Different"
+
+	err := server.ApplyCommand(conflict)
+	if !errors.Is(err, ErrSequenceConflict) {
+		t.Fatalf("expected ErrSequenceConflict, got %v", err)
+	}
+
+	value, err := store.Get("name")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if value != "Ashwani" {
+		t.Fatalf("conflicting request changed value to %s", value)
+	}
+}
+
+func TestApplyCommandRejectsStaleSequence(t *testing.T) {
+	server, _ := newTestLeaderKVServer(t)
+
+	newer := raft.Command{
+		Type:     "PUT",
+		Key:      "name",
+		Value:    "New",
+		ClientID: "client1",
+		Seq:      2,
+	}
+
+	if err := server.ApplyCommand(newer); err != nil {
+		t.Fatal(err)
+	}
+
+	older := raft.Command{
+		Type:     "PUT",
+		Key:      "name",
+		Value:    "Old",
+		ClientID: "client1",
+		Seq:      1,
+	}
+
+	err := server.ApplyCommand(older)
+	if !errors.Is(err, ErrStaleRequest) {
+		t.Fatalf("expected ErrStaleRequest, got %v", err)
+	}
+}
+
+type countingStore struct {
+	inner storage.Store
+
+	mu       sync.Mutex
+	putCalls int
+}
+
+func (s *countingStore) Put(key, value string) error {
+	s.mu.Lock()
+	s.putCalls++
+	s.mu.Unlock()
+
+	return s.inner.Put(key, value)
+}
+
+func (s *countingStore) Get(key string) (string, error) {
+	return s.inner.Get(key)
+}
+
+func (s *countingStore) Delete(key string) error {
+	return s.inner.Delete(key)
+}
+
+func (s *countingStore) Scan(startKey, endKey string) ([]storage.Entry, error) {
+	return s.inner.Scan(startKey, endKey)
+}
+
+func TestDuplicateRequestThroughRaft(t *testing.T) {
+	node := raft.NewNode("node1", nil)
+
+	store := &countingStore{
+		inner: storage.NewInMemoryStore(),
+	}
+
+	server, err := NewKVServer(node, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if won := node.RunElection(); !won {
+		t.Fatal("leader election failed")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	command := Command{
+		Op:       OpPut,
+		Key:      "name",
+		Value:    "Ashwani",
+		ClientID: "client1",
+		Seq:      1,
+	}
+
+	// First request.
+	if _, err := server.ProposeAndWait(ctx, command); err != nil {
+		t.Fatalf("first request failed: %v", err)
+	}
+
+	// Retry the exact same request.
+	if _, err := server.ProposeAndWait(ctx, command); err != nil {
+		t.Fatalf("duplicate request failed: %v", err)
+	}
+
+	store.mu.Lock()
+	calls := store.putCalls
+	store.mu.Unlock()
+
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 storage PUT, got %d", calls)
+	}
+
+	value, err := store.Get("name")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if value != "Ashwani" {
+		t.Fatalf("expected Ashwani, got %s", value)
 	}
 }

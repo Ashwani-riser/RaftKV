@@ -1,6 +1,9 @@
 package raft
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestRequestVoteRejectsOlderTerm(t *testing.T) {
 	node := NewNode("N1", nil)
@@ -245,5 +248,34 @@ func TestRecordVoteHigherTermClearsLeaderHint(t *testing.T) {
 
 	if got := node.GetLeaderID(); got != "" {
 		t.Fatalf("expected empty leader ID, got %q", got)
+	}
+}
+
+func TestGetID(t *testing.T) {
+	node := NewNode("node1", nil)
+
+	if got := node.GetID(); got != "node1" {
+		t.Fatalf("GetID() = %q, want %q", got, "node1")
+	}
+}
+
+func TestEncodeCommandGET(t *testing.T) {
+	command := Command{
+		Type: "GET",
+		Key:  "name",
+	}
+
+	data, err := EncodeCommand(command)
+	if err != nil {
+		t.Fatalf("EncodeCommand GET failed: %v", err)
+	}
+
+	var decoded Command
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+
+	if decoded.Type != "GET" || decoded.Key != "name" {
+		t.Fatalf("unexpected decoded command: %+v", decoded)
 	}
 }

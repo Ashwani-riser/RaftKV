@@ -38,22 +38,35 @@ type StateMachine interface {
 	Delete(key string) error
 }
 
+// CommandApplier optionally receives the complete committed command.
+type CommandApplier interface {
+	ApplyCommand(command Command) error
+}
+
 // Command is the JSON payload stored inside a Raft log entry.
 type Command struct {
-	Type  string `json:"type"`
-	Key   string `json:"key"`
-	Value string `json:"value,omitempty"`
+	Type     string `json:"type"`
+	Key      string `json:"key"`
+	Value    string `json:"value,omitempty"`
+	ClientID string `json:"client_id,omitempty"`
+	Seq      uint64 `json:"seq,omitempty"`
 }
 
 // EncodeCommand serializes a command for appending to the Raft log.
 func EncodeCommand(command Command) ([]byte, error) {
 	command.Type = strings.ToUpper(strings.TrimSpace(command.Type))
+
 	if command.Key == "" {
 		return nil, errors.New("command key cannot be empty")
 	}
-	if command.Type != "PUT" && command.Type != "DELETE" {
+
+	switch command.Type {
+	case "PUT", "DELETE", "GET":
+		// Supported operations.
+	default:
 		return nil, fmt.Errorf("unsupported command type %q", command.Type)
 	}
+
 	return json.Marshal(command)
 }
 
@@ -192,15 +205,23 @@ func (n *Node) applyCommittedEntriesLocked() error {
 			n.lastApplyErr = err
 			return err
 		}
-
 		var err error
-		switch command.Type {
-		case "PUT":
-			err = n.stateMachine.Put(command.Key, command.Value)
-		case "DELETE":
-			err = n.stateMachine.Delete(command.Key)
-		default:
-			err = fmt.Errorf("unsupported command type %q at log index %d", command.Type, nextIndex)
+
+		if applier, ok := n.stateMachine.(CommandApplier); ok {
+			err = applier.ApplyCommand(command)
+		} else {
+			switch command.Type {
+			case "PUT":
+				err = n.stateMachine.Put(command.Key, command.Value)
+			case "DELETE":
+				err = n.stateMachine.Delete(command.Key)
+			default:
+				err = fmt.Errorf(
+					"unsupported command type %q at log index %d",
+					command.Type,
+					nextIndex,
+				)
+			}
 		}
 		if err != nil {
 			err = fmt.Errorf("apply log index %d: %w", nextIndex, err)
@@ -1113,4 +1134,12 @@ func (n *Node) GetLeaderID() string {
 	defer n.mu.Unlock()
 
 	return n.leaderID
+}
+
+// GetID returns this Raft node's unique ID.
+func (n *Node) GetID() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.id
 }

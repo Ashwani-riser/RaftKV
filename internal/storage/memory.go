@@ -1,7 +1,7 @@
 package storage
 
 import (
-	"fmt"
+	"errors"
 	"sort"
 )
 
@@ -23,7 +23,7 @@ func (s *InMemoryStore) Put(key string, value string) error {
 func (s *InMemoryStore) Get(key string) (string, error) {
 	value, exists := s.data[key]
 	if !exists {
-		return "", fmt.Errorf("key not found: %s", key)
+		return "", errors.Join(ErrKeyNotFound, errors.New(key))
 	}
 
 	return value, nil
@@ -31,16 +31,13 @@ func (s *InMemoryStore) Get(key string) (string, error) {
 
 func (s *InMemoryStore) Delete(key string) error {
 	if _, exists := s.data[key]; !exists {
-		return fmt.Errorf("key not found: %s", key)
+		return ErrKeyNotFound
 	}
 
 	delete(s.data, key)
 	return nil
 }
 
-// Scan returns entries in the range [startKey, endKey).
-// An empty startKey means no lower bound.
-// An empty endKey means no upper bound.
 func (s *InMemoryStore) Scan(
 	startKey string,
 	endKey string,
