@@ -23,11 +23,20 @@ type Record struct {
 }
 
 type WAL struct {
-	mu   sync.Mutex
-	file *os.File
+	mu           sync.Mutex
+	file         *os.File
+	syncOnAppend bool
 }
 
+// Open opens a WAL with fsync enabled.
+// This preserves the existing durable-write behavior.
 func Open(path string) (*WAL, error) {
+	return OpenWithSync(path, true)
+}
+
+// OpenWithSync opens a WAL with configurable fsync behavior.
+// Disable sync only for benchmarks or controlled testing.
+func OpenWithSync(path string, syncOnAppend bool) (*WAL, error) {
 	if path == "" {
 		return nil, errors.New("WAL path cannot be empty")
 	}
@@ -47,7 +56,10 @@ func Open(path string) (*WAL, error) {
 		return nil, fmt.Errorf("open WAL: %w", err)
 	}
 
-	return &WAL{file: file}, nil
+	return &WAL{
+		file:         file,
+		syncOnAppend: syncOnAppend,
+	}, nil
 }
 
 func (w *WAL) Append(record Record) error {
@@ -78,8 +90,10 @@ func (w *WAL) Append(record Record) error {
 		return io.ErrShortWrite
 	}
 
-	if err := w.file.Sync(); err != nil {
-		return fmt.Errorf("sync WAL: %w", err)
+	if w.syncOnAppend {
+		if err := w.file.Sync(); err != nil {
+			return fmt.Errorf("sync WAL: %w", err)
+		}
 	}
 
 	return nil

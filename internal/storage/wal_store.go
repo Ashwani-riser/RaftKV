@@ -70,7 +70,13 @@ func newCompactionHeap(items []compactionItem) *compactionHeap {
 }
 
 func OpenPersistentStore(path string) (*PersistentStore, error) {
-	log, err := wal.Open(path)
+	return OpenPersistentStoreWithSync(path, true)
+}
+
+// OpenPersistentStoreWithSync opens a PersistentStore with configurable
+// WAL fsync behavior. Disable sync only for benchmarks or controlled tests.
+func OpenPersistentStoreWithSync(path string, syncOnAppend bool) (*PersistentStore, error) {
+	log, err := wal.OpenWithSync(path, syncOnAppend)
 	if err != nil {
 		return nil, fmt.Errorf("open persistent store: %w", err)
 	}
@@ -87,7 +93,6 @@ func OpenPersistentStore(path string) (*PersistentStore, error) {
 	}
 
 	// Replay WAL after loading SSTable handles.
-	// WAL contains newer operations and must take precedence.
 	records, err := log.Replay()
 	if err != nil {
 		_ = log.Close()

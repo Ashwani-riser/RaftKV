@@ -385,6 +385,7 @@ func TestRecordVoteRestartsHeartbeatAfterPersistenceFailure(t *testing.T) {
 	}
 
 	if node.heartbeatStop != originalStop {
+
 		t.Fatal("expected a new heartbeat channel after rollback")
 	}
 

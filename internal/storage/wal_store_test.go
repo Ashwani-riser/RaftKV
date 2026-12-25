@@ -1163,3 +1163,45 @@ func BenchmarkPersistentStoreScanLatency(b *testing.B) {
 	b.StopTimer()
 	reportLatencyPercentiles(b, latencies)
 }
+
+func BenchmarkPersistentStorePutWithSync(b *testing.B) {
+	dir := b.TempDir()
+	walPath := filepath.Join(dir, "raftkv.wal")
+
+	store, err := OpenPersistentStoreWithSync(walPath, true)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer store.Close()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		key := fmt.Sprintf("key-%d", i)
+		if err := store.Put(key, "benchmark-value"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkPersistentStorePutWithoutSync(b *testing.B) {
+	dir := b.TempDir()
+	walPath := filepath.Join(dir, "raftkv.wal")
+
+	store, err := OpenPersistentStoreWithSync(walPath, false)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer store.Close()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		key := fmt.Sprintf("key-%d", i)
+		if err := store.Put(key, "benchmark-value"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
